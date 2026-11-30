@@ -157,8 +157,10 @@ final class ClipShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             previousApp = NSWorkspace.shared.frontmostApplication
             let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
             if let frame = screen?.visibleFrame {
-                let width = min(frame.width - 32, 1472)
-                window.setFrame(NSRect(x: frame.midX - width / 2, y: frame.minY + 12, width: width, height: 307),
+                // Span the whole screen, leaving only a thin gap so the rounded corners stay visible.
+                let margin: CGFloat = 6
+                window.setFrame(NSRect(x: frame.minX + margin, y: frame.minY + margin,
+                                       width: frame.width - margin * 2, height: 307),
                                 display: true)
             }
         }
