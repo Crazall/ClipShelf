@@ -25,7 +25,9 @@ struct ClipboardStoreTests {
         try tests.testRetentionAndMultipleGroupsSurviveRestart()
         try tests.testRecopyRefreshesTimeAndKeepsMembership()
         try tests.testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory()
-        print("Passed 3 clipboard smoke tests")
+        try tests.testNamedClipsAndHistoryVisibility()
+        try tests.testPreviewUsesCompletePayload()
+        print("Passed 5 clipboard smoke tests")
     }
 
     private func text(_ value: String) -> ClipboardPayload {
@@ -43,8 +45,8 @@ struct ClipboardStoreTests {
         let untouched = try unwrap(store.groups.last)
         let groupB = ClipGroup(name: "工作", icon: "briefcase.fill")
         try expect(store.saveGroup(groupB))
-        store.toggleMembership(clip: savedID, group: groupA.id, now: start)
-        store.toggleMembership(clip: savedID, group: groupB.id, now: start)
+        try expect(store.setMembership(clip: savedID, group: groupA.id, included: true, now: start))
+        try expect(store.setMembership(clip: savedID, group: groupB.id, included: true, now: start))
         try expect(store.record(text("临时"), now: start))
         let transientID = try unwrap(store.clips.first?.id)
         let expiry = start.addingTimeInterval(3600)
@@ -63,7 +65,7 @@ struct ClipboardStoreTests {
         try expect(reloaded.saveGroup(renamed))
         try expect(reloaded.deleteGroup(groupA.id, now: expiry))
         try equal(reloaded.clips.first?.groups, [groupB.id])
-        reloaded.toggleMembership(clip: savedID, group: groupB.id, now: expiry)
+        try expect(reloaded.setMembership(clip: savedID, group: groupB.id, included: false, now: expiry))
         try expect(reloaded.clips.isEmpty)
         try expect(reloaded.payload(for: savedID) == nil)
         try equal(ClipboardStore(directory: directory).groups, [untouched, renamed])
@@ -75,13 +77,79 @@ struct ClipboardStoreTests {
         store.record(text("同一条"), now: start)
         let original = try unwrap(store.clips.first)
         let group = try unwrap(store.groups.first)
-        store.toggleMembership(clip: original.id, group: group.id, now: start)
+        try expect(store.setMembership(clip: original.id, group: group.id, included: true, now: start))
         let later = start.addingTimeInterval(100)
         store.record(text("同一条"), now: later)
         try equal(store.clips.count, 1)
         try equal(store.clips.first?.id, original.id)
         try equal(store.clips.first?.groups, [group.id])
         try equal(store.clips.first?.copiedAt, later)
+    }
+
+    func testNamedClipsAndHistoryVisibility() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardStore(directory: directory)
+        let index = directory.appendingPathComponent("index.json")
+        let original = text("原始内容")
+        try expect(store.record(original))
+        let id = try unwrap(store.clips.first?.id)
+        let group = try unwrap(store.groups.first)
+        let initial = try unwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
+        try expect(initial["showGroupedInHistory"] == nil)
+        let legacy = ClipboardStore(directory: directory)
+        try equal(legacy.clips.first?.id, id)
+        try expect(!legacy.showGroupedInHistory)
+        try expect(legacy.clips.first?.name == nil)
+        let state = ShelfState(store: legacy)
+
+        try expect(legacy.renameClip(id, name: "  项目标题  "))
+        try expect(!legacy.renameClip(id, name: String(repeating: "长", count: 81)))
+        state.query = "标题"
+        state.ensureSelection()
+        try equal(state.visible.map(\.id), [id])
+        state.setMembership(id, in: group, included: true)
+        state.setMembership(id, in: group, included: true)
+        try expect(state.visible.isEmpty)
+        try expect(state.selectedID == nil)
+        state.selectGroup(group.id)
+        try equal(state.visible.map(\.id), [id])
+        legacy.setShowGroupedInHistory(true)
+        state.selectGroup(nil)
+        try equal(state.visible.map(\.id), [id])
+
+        let reopened = ClipboardStore(directory: directory)
+        try expect(reopened.showGroupedInHistory)
+        try expect(reopened.record(original))
+        try equal(reopened.clips.first?.name, "项目标题")
+        try equal(reopened.payload(for: id), original)
+        try expect(reopened.renameClip(id, name: " "))
+        try expect(reopened.clips.first?.name == nil)
+        reopened.setShowGroupedInHistory(false)
+        let reopenedState = ShelfState(store: reopened)
+        try expect(reopenedState.visible.isEmpty)
+        reopenedState.setMembership(id, in: group, included: false)
+        try equal(reopenedState.visible.map(\.id), [id])
+    }
+
+    func testPreviewUsesCompletePayload() throws {
+        let body = String(repeating: "长", count: 3200) + "\n最后一行"
+        let payload = text(body)
+        try equal(payload.makeClip(now: .now).preview.count, 3000)
+        guard case .text(let preview) = payload.previewParts.first else {
+            throw Failure(description: "Missing full text preview")
+        }
+        try equal(preview, body)
+
+        let files = ClipboardPayload(items: [
+            [.init(type: "public.file-url", data: Data("file:///tmp/one%20two.txt".utf8))],
+            [.init(type: "public.file-url", data: Data("file:///tmp/three.txt".utf8))]
+        ])
+        let paths = files.previewParts.compactMap { part -> String? in
+            guard case .text(let path) = part else { return nil }
+            return path
+        }
+        try equal(paths, ["/tmp/one two.txt", "/tmp/three.txt"])
     }
 
     func testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory() throws {

@@ -173,6 +173,7 @@ final class ClipShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func hide() {
+        state?.previewID = nil
         panel?.orderOut(nil)
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor); self.outsideMonitor = nil }
@@ -207,6 +208,11 @@ final class ClipShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } else {
                 state.handleEscape()
             }
+            return true
+        }
+        if state.route == .rename, let editor, !editor.hasMarkedText(), modifiers.isEmpty,
+           event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter {
+            state.saveName()
             return true
         }
         guard state.route == .history else { return false }

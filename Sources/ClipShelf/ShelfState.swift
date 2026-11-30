@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class ShelfState: ObservableObject {
-    enum Route: Equatable { case history, settings, group }
+    enum Route: Equatable { case history, settings, group, rename }
     enum UseResult {
         case pasted, copied, needsPermission, unavailable
     }
@@ -12,10 +12,13 @@ final class ShelfState: ObservableObject {
     @Published var route: Route = .history
     @Published var groupID: UUID?
     @Published var selectedID: UUID?
+    @Published var previewID: UUID?
     @Published var query = ""
     @Published var notice: String?
     @Published var draft = ClipGroup(name: "", icon: "star.fill")
     @Published var editingGroup = false
+    @Published var renameID: UUID?
+    @Published var renameDraft = ""
     @Published var canAutoPaste = false
     @Published var captureBlocked = false
     @Published var shortcutAvailable = true
@@ -29,8 +32,9 @@ final class ShelfState: ObservableObject {
     var visible: [Clip] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return store.clips.filter { clip in
-            (groupID.map { clip.groups.contains($0) } ?? true) &&
+            (groupID.map { clip.groups.contains($0) } ?? (store.showGroupedInHistory || clip.groups.isEmpty)) &&
                 (search.isEmpty || clip.preview.localizedStandardContains(search) ||
+                 (clip.name?.localizedStandardContains(search) ?? false) ||
                  (clip.details?.localizedStandardContains(search) ?? false))
         }
     }
@@ -42,6 +46,7 @@ final class ShelfState: ObservableObject {
     }
 
     func selectGroup(_ id: UUID?) {
+        previewID = nil
         groupID = id
         selectedID = visible.first?.id
         notice = nil
@@ -62,6 +67,7 @@ final class ShelfState: ObservableObject {
 
     func perform(_ id: UUID? = nil, paste: Bool) {
         guard let id = id ?? selectedID else { return }
+        previewID = nil
         selectedID = id
         switch use(id, paste) {
         case .pasted: break
@@ -69,6 +75,29 @@ final class ShelfState: ObservableObject {
         case .needsPermission: notice = "已复制。按 Esc 返回原应用，再按 ⌘V。"
         case .unavailable: notice = "无法恢复这条剪贴记录。"
         }
+    }
+
+    func setMembership(_ id: UUID, in group: ClipGroup, included: Bool) {
+        previewID = nil
+        guard store.setMembership(clip: id, group: group.id, included: included) else { return }
+        ensureSelection()
+        notice = included ? "已归入「\(group.name)」" : "已移出「\(group.name)」"
+    }
+
+    func rename(_ clip: Clip) {
+        previewID = nil
+        renameID = clip.id
+        renameDraft = clip.name ?? ""
+        notice = nil
+        route = .rename
+    }
+
+    func saveName() {
+        guard let id = renameID, store.renameClip(id, name: renameDraft) else {
+            notice = store.storageError ?? "名称最多 80 个字符。"
+            return
+        }
+        showHistory()
     }
 
     func edit(_ group: ClipGroup? = nil) {
@@ -88,7 +117,8 @@ final class ShelfState: ObservableObject {
     }
 
     func handleEscape() {
-        if route != .history { showHistory() }
+        if previewID != nil { previewID = nil }
+        else if route != .history { showHistory() }
         else { close() }
     }
 }

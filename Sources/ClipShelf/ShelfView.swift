@@ -41,6 +41,20 @@ private extension Color {
 }
 
 private let trayRadius: CGFloat = 18
+private let trayCoordinates = "ClipShelfTray"
+
+private enum ShelfRegion: Hashable {
+    case groupBar, cardBar
+    case group(UUID), card(UUID)
+}
+
+private struct ShelfFrames: PreferenceKey {
+    static let defaultValue: [ShelfRegion: CGRect] = [:]
+
+    static func reduce(value: inout [ShelfRegion: CGRect], nextValue: () -> [ShelfRegion: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
 
 // MARK: - Shelf
 
@@ -50,6 +64,8 @@ struct ShelfView: View {
     @FocusState private var searchFocused: Bool
     @FocusState private var nameFocused: Bool
     @State private var confirmGroup: ClipGroup?
+    @State private var frames: [ShelfRegion: CGRect] = [:]
+    @State private var drag: (clip: Clip, location: CGPoint)?
     @Namespace private var marker
 
     var body: some View {
@@ -60,11 +76,19 @@ struct ShelfView: View {
                 case .history: history
                 case .settings: settings
                 case .group: groupEditor
+                case .rename: renameEditor
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .foregroundStyle(Palette.chrome)
+        .background {
+            ShelfDragGesture(clipAt: clip(at:), moved: { clip, point in
+                state.previewID = nil
+                drag = (clip, point)
+            }, ended: finishDrag(_:at:), reset: { if drag != nil { drag = nil } })
+            .accessibilityHidden(true)
+        }
         .background {
             ZStack {
                 VisualEffectBackground(cornerRadius: trayRadius)
@@ -72,18 +96,39 @@ struct ShelfView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: trayRadius, style: .continuous))
+        .coordinateSpace(name: trayCoordinates)
+        .onPreferenceChange(ShelfFrames.self) { frames = $0 }
         .overlay {
             RoundedRectangle(cornerRadius: trayRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
                 .allowsHitTesting(false)
         }
+        .overlay(alignment: .topLeading) {
+            if let drag {
+                Label(drag.clip.name ?? drag.clip.preview, systemImage: drag.clip.kind.icon)
+                    .lineLimit(1)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .padding(.horizontal, 10)
+                    .frame(width: 146, height: 29, alignment: .leading)
+                    .background(Palette.marker, in: RoundedRectangle(cornerRadius: 6))
+                    .shadow(color: .black.opacity(0.4), radius: 5, y: 2)
+                    .offset(x: max(8, drag.location.x - 73), y: drag.location.y + 10)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+        }
         .environment(\.colorScheme, .dark)
-        .onChange(of: state.query) { _ in state.ensureSelection() }
-        .onChange(of: store.clips.map(\.id)) { _ in state.ensureSelection() }
+        .onChange(of: state.visible.map(\.id)) { ids in
+            state.ensureSelection()
+            if let previewID = state.previewID, !ids.contains(previewID) { state.previewID = nil }
+        }
         .onChange(of: state.route) { route in
+            state.previewID = nil
+            drag = nil
             searchFocused = false
             nameFocused = false
-            if route == .group {
+            if route == .group || route == .rename {
                 // The field is inserted in this same update; focus it on the next pass.
                 DispatchQueue.main.async { nameFocused = true }
             }
@@ -99,14 +144,15 @@ struct ShelfView: View {
             }
             Button("取消", role: .cancel) {}
         } message: { _ in
-            Text("分组里的记录会保留在历史中，并重新按保留时间计算。")
+            Text("失去最后一个分组的记录会恢复历史过期规则。")
         }
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 12) {
+        let targetedGroup = drag.flatMap { dropGroup(at: $0.location)?.id }
+        return HStack(spacing: 12) {
             Seal()
 
             if state.route == .history {
@@ -116,7 +162,16 @@ struct ShelfView: View {
                                  active: state.groupID == nil, namespace: marker) { select(nil) }
                         ForEach(store.groups) { group in
                             GroupTab(name: group.name, icon: group.icon, count: memberCount(group.id),
-                                     active: state.groupID == group.id, namespace: marker) { select(group.id) }
+                                     active: state.groupID == group.id, namespace: marker,
+                                     dropTarget: targetedGroup == group.id) {
+                                select(group.id)
+                            }
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: ShelfFrames.self,
+                                                           value: [.group(group.id): geometry.frame(in: .named(trayCoordinates))])
+                                }
+                            }
                                 .contextMenu {
                                     Button("编辑分组…") { state.edit(group) }
                                     Button("删除分组…", role: .destructive) { confirmGroup = group }
@@ -126,6 +181,11 @@ struct ShelfView: View {
                             .padding(.leading, 6)
                     }
                     .padding(.vertical, 2)
+                }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ShelfFrames.self, value: [.groupBar: geometry.frame(in: .named(trayCoordinates))])
+                    }
                 }
 
                 searchField
@@ -154,6 +214,7 @@ struct ShelfView: View {
         switch state.route {
         case .settings: "设置"
         case .group: state.editingGroup ? "编辑分组" : "新建分组"
+        case .rename: "命名剪贴记录"
         case .history: ""
         }
     }
@@ -211,7 +272,10 @@ struct ShelfView: View {
                                              selected: state.selectedID == clip.id,
                                              memberGroups: store.groups.filter { clip.groups.contains($0.id) },
                                              thumbnail: clip.kind == .image ? store.thumbnail(for: clip.id) : nil,
-                                             paste: { state.perform(clip.id, paste: true) },
+                                             store: store,
+                                             previewID: $state.previewID,
+                                             dragging: drag != nil,
+                                             paste: { if drag == nil { state.perform(clip.id, paste: true) } },
                                              actions: clipActions(clip))
                                         .id(clip.id)
                                 }
@@ -219,6 +283,12 @@ struct ShelfView: View {
                             .padding(.horizontal, 20)
                             .padding(.top, 22)
                             .padding(.bottom, 12)
+                            .background { HorizontalWheelScroll { state.previewID = nil } }
+                        }
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: ShelfFrames.self, value: [.cardBar: geometry.frame(in: .named(trayCoordinates))])
+                            }
                         }
                         .onChange(of: state.selectedID) { id in
                             guard let id else { return }
@@ -232,16 +302,34 @@ struct ShelfView: View {
         }
     }
 
+    private func clip(at point: CGPoint) -> Clip? {
+        guard state.route == .history, frames[.cardBar]?.contains(point) == true else { return nil }
+        return state.visible.first { frames[.card($0.id)]?.contains(point) == true }
+    }
+
+    private func dropGroup(at point: CGPoint) -> ClipGroup? {
+        guard frames[.groupBar]?.contains(point) == true else { return nil }
+        return store.groups.first { frames[.group($0.id)]?.contains(point) == true }
+    }
+
+    private func finishDrag(_ clip: Clip, at point: CGPoint) {
+        drag = nil
+        if let group = dropGroup(at: point) { state.setMembership(clip.id, in: group, included: true) }
+    }
+
     private var emptyShelf: some View {
         let searching = !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let title: String
         let message: String
         if searching {
             title = "没有找到「\(state.query)」"
-            message = "换个关键词，或切回「全部」再找找。"
+            message = "换个关键词，或切换分组再找找。"
         } else if state.groupID != nil {
             title = "这个分组还是空的"
-            message = "在任意记录的 ··· 菜单里选择「归入分组」。"
+            message = "把任意便签拖到上方的分组标签即可归入。"
+        } else if !store.clips.isEmpty {
+            title = "记录都已归组"
+            message = "切换到上方的分组查看。"
         } else {
             title = "还没有剪贴记录"
             message = "在任意应用里按 ⌘C，复制的内容会出现在这里。"
@@ -288,12 +376,12 @@ struct ShelfView: View {
     private func clipActions(_ clip: Clip) -> some View {
         Button("粘贴") { state.perform(clip.id, paste: true) }
         Button("仅复制到剪贴板") { state.perform(clip.id, paste: false) }
+        Button(clip.name == nil ? "设置名称…" : "编辑名称…") { state.rename(clip) }
         if !store.groups.isEmpty {
             Menu("归入分组") {
                 ForEach(store.groups) { group in
                     Button {
-                        store.toggleMembership(clip: clip.id, group: group.id)
-                        state.ensureSelection()
+                        state.setMembership(clip.id, in: group, included: !clip.groups.contains(group.id))
                     } label: {
                         Label(group.name, systemImage: clip.groups.contains(group.id) ? "checkmark" : group.icon)
                     }
@@ -346,6 +434,11 @@ struct ShelfView: View {
                     .foregroundStyle(Palette.chromeMuted)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
+                Toggle("在「全部」显示已归组记录", isOn: Binding(
+                    get: { store.showGroupedInHistory },
+                    set: { store.setShowGroupedInHistory($0) }
+                ))
+                .font(.system(size: 12))
                 Spacer(minLength: 0)
                 if let error = store.storageError {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -491,6 +584,30 @@ struct ShelfView: View {
         .padding(.top, 4)
         .padding(.bottom, 18)
     }
+
+    private var renameEditor: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("便签名称").font(.system(size: 13, weight: .semibold))
+            TextField("输入名称", text: $state.renameDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15, weight: .medium))
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
+                .focused($nameFocused)
+                .onSubmit { state.saveName() }
+            Text(state.notice ?? "留空可移除自定义名称。")
+                .font(.system(size: 12))
+                .foregroundStyle(state.notice == nil ? Palette.chromeMuted : Palette.marker)
+            HStack(spacing: 8) {
+                Button("取消") { state.showHistory() }.buttonStyle(GhostButtonStyle())
+                Button("保存名称") { state.saveName() }.buttonStyle(PaperButtonStyle())
+            }
+        }
+        .frame(maxWidth: 380)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
 }
 
 // MARK: - Slip
@@ -501,10 +618,14 @@ private struct SlipView<Actions: View>: View {
     let selected: Bool
     let memberGroups: [ClipGroup]
     let thumbnail: NSImage?
+    let store: ClipboardStore
+    @Binding var previewID: UUID?
+    let dragging: Bool
     let paste: () -> Void
     let actions: Actions
 
     @State private var hovering = false
+    @State private var hoverTask: Task<Void, Never>?
 
     static var width: CGFloat { 192 }
     static var ticketNotch: CGFloat { 62 }
@@ -525,7 +646,7 @@ private struct SlipView<Actions: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SlipButtonStyle())
-        .accessibilityLabel("\(clip.kind.title)：\(clip.preview)")
+        .accessibilityLabel("\(clip.kind.title)：\(clip.name ?? clip.preview)")
         .accessibilityHint("粘贴这条记录")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .background(alignment: .topLeading) {
@@ -560,7 +681,36 @@ private struct SlipView<Actions: View>: View {
         .offset(y: selected ? -10 : (hovering ? -3 : 0))
         .animation(.spring(response: 0.34, dampingFraction: 0.7), value: selected)
         .animation(.easeOut(duration: 0.14), value: hovering)
-        .onHover { hovering = $0 }
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: ShelfFrames.self,
+                                       value: [.card(clip.id): geometry.frame(in: .named(trayCoordinates))])
+            }
+        }
+        .onChange(of: dragging) { if $0 { hoverTask?.cancel() } }
+        .onHover { inside in
+            hovering = inside
+            if inside { schedulePreview(show: true) }
+            else if previewID == clip.id { schedulePreview(show: false) }
+            else { hoverTask?.cancel() }
+        }
+        .background {
+            ClipPreviewAnchor(clip: clip, store: store, isPresented: previewID == clip.id) { inside in
+                if inside { hoverTask?.cancel() }
+                else if !hovering { schedulePreview(show: false) }
+            }
+        }
+        .onDisappear { hoverTask?.cancel() }
+    }
+
+    private func schedulePreview(show: Bool) {
+        hoverTask?.cancel()
+        hoverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(show ? 550 : 380))
+            guard !Task.isCancelled else { return }
+            if show && hovering && !dragging { previewID = clip.id }
+            if !show && previewID == clip.id { previewID = nil }
+        }
     }
 
     // MARK: Paper stock & silhouette
@@ -610,6 +760,7 @@ private struct SlipView<Actions: View>: View {
         switch clip.kind {
         case .text:
             VStack(alignment: .leading, spacing: 0) {
+                printedName
                 Text(clip.preview)
                     .font(isCode ? .system(size: 11.5, weight: .medium, design: .monospaced)
                                  : .system(size: 13.5, weight: .medium))
@@ -622,7 +773,7 @@ private struct SlipView<Actions: View>: View {
 
         case .link:
             VStack(alignment: .leading, spacing: 0) {
-                Text(displayHost)
+                Text(clip.name ?? displayHost)
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -639,7 +790,8 @@ private struct SlipView<Actions: View>: View {
             .padding(EdgeInsets(top: 14, leading: 14, bottom: 10, trailing: 14))
 
         case .image:
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                printedName.padding(.horizontal, 4)
                 Color(hex: 0xE4E4E0)
                     .overlay {
                         if let thumbnail {
@@ -671,7 +823,7 @@ private struct SlipView<Actions: View>: View {
                         .padding(.top, 2)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(clip.preview)
+                    Text(clip.name ?? clip.preview)
                         .font(.system(size: 14, weight: .semibold))
                         .lineSpacing(2)
                         .lineLimit(3)
@@ -696,7 +848,7 @@ private struct SlipView<Actions: View>: View {
 
         case .document:
             VStack(alignment: .leading, spacing: 0) {
-                Text(clip.preview)
+                Text(clip.name ?? clip.preview)
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(2)
                     .padding(.trailing, 20)
@@ -727,6 +879,16 @@ private struct SlipView<Actions: View>: View {
                     .padding(.trailing, 16)
                     .padding(.bottom, 40)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var printedName: some View {
+        if let name = clip.name {
+            Text(name)
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineLimit(1)
+                .padding(.bottom, 6)
         }
     }
 
@@ -933,10 +1095,10 @@ private struct GroupTab: View {
     let count: Int?
     let active: Bool
     let namespace: Namespace.ID
+    var dropTarget = false
     let action: () -> Void
 
     @State private var hovering = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
@@ -956,6 +1118,13 @@ private struct GroupTab: View {
             .background {
                 if active {
                     MarkerSwipe().matchedGeometryEffect(id: "groupMarker", in: namespace)
+                } else if dropTarget {
+                    RoundedRectangle(cornerRadius: 5).fill(Palette.marker.opacity(0.2))
+                }
+            }
+            .overlay {
+                if dropTarget {
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.marker, lineWidth: 1.5)
                 }
             }
             .contentShape(Rectangle())
