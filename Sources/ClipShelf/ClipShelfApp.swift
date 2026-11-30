@@ -136,7 +136,10 @@ final class ClipShelfApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = NSHostingView(rootView: ShelfView(state: state, store: state.store))
+        let hostingView = NSHostingView(rootView: ShelfView(state: state, store: state.store))
+        // The panel frame is set from the screen. Switching routes must not resize it.
+        hostingView.sizingOptions = []
+        window.contentView = hostingView
         return window
     }
 
