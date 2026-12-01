@@ -1,9 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Tracks mouse drags within the nonactivating panel while leaving normal clicks to the buttons.
+/// Routes card presses within the nonactivating panel, including double-clicks and drags.
 struct ShelfDragGesture: NSViewRepresentable {
     let clipAt: (CGPoint) -> Clip?
+    let pressed: (Clip?, Int) -> Bool
+    let clicked: (Clip, Bool) -> Void
     let moved: (Clip, CGPoint) -> Void
     let ended: (Clip, CGPoint) -> Void
     let reset: () -> Void
@@ -12,6 +14,8 @@ struct ShelfDragGesture: NSViewRepresentable {
 
     func updateNSView(_ view: DragView, context: Context) {
         view.clipAt = clipAt
+        view.pressed = pressed
+        view.clicked = clicked
         view.moved = moved
         view.ended = ended
         view.reset = reset
@@ -19,49 +23,66 @@ struct ShelfDragGesture: NSViewRepresentable {
 
     final class DragView: NSView {
         var clipAt: (CGPoint) -> Clip? = { _ in nil }
+        var pressed: (Clip?, Int) -> Bool = { _, _ in false }
+        var clicked: (Clip, Bool) -> Void = { _, _ in }
         var moved: (Clip, CGPoint) -> Void = { _, _ in }
         var ended: (Clip, CGPoint) -> Void = { _, _ in }
         var reset: () -> Void = {}
         private var monitor: Any?
-        private var press: (clip: Clip, point: CGPoint)?
+        private var press: (clip: Clip, point: CGPoint, doubleClick: Bool)?
         private var dragging = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             if window != nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) {
                     [weak self] event in
-                    self?.observe(event)
-                    return event
+                    guard let self else { return event }
+                    return self.observe(event) ? nil : event
                 }
             }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        private func observe(_ event: NSEvent) {
-            guard event.window === window else { return }
+        private func observe(_ event: NSEvent) -> Bool {
+            guard event.window === window else { return false }
             let location = convert(event.locationInWindow, from: nil)
             let point = CGPoint(x: location.x, y: isFlipped ? location.y : bounds.maxY - location.y)
 
             switch event.type {
+            case .rightMouseDown:
+                _ = pressed(nil, event.clickCount)
+                return false
             case .leftMouseDown:
                 reset()
-                press = clipAt(point).map { ($0, point) }
+                let clip = event.modifierFlags.contains(.control) ? nil : clipAt(point)
+                let doubleClick = pressed(clip, event.clickCount)
+                press = clip.map { ($0, point, doubleClick) }
                 dragging = false
+                return press != nil
             case .leftMouseDragged:
-                guard let press, dragging || hypot(point.x - press.point.x, point.y - press.point.y) >= 6 else { return }
-                dragging = true
-                moved(press.clip, point)
-            case .leftMouseUp:
-                if let press, dragging {
-                    DispatchQueue.main.async { [weak self] in self?.ended(press.clip, point) }
+                guard let press else { return false }
+                if dragging || hypot(point.x - press.point.x, point.y - press.point.y) >= 6 {
+                    dragging = true
+                    moved(press.clip, point)
                 }
-                press = nil
-                dragging = false
+                return true
+            case .leftMouseUp:
+                guard let press else { return false }
+                defer {
+                    self.press = nil
+                    dragging = false
+                }
+                if dragging {
+                    ended(press.clip, point)
+                } else if clipAt(point)?.id == press.clip.id {
+                    clicked(press.clip, press.doubleClick)
+                }
+                return true
             default:
-                break
+                return false
             }
         }
 

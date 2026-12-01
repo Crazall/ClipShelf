@@ -20,14 +20,15 @@ private func unwrap<T>(_ value: T?, line: Int = #line) throws -> T {
 @main
 @MainActor
 struct ClipboardStoreTests {
-    static func main() throws {
+    static func main() async throws {
         let tests = Self()
         try tests.testRetentionAndMultipleGroupsSurviveRestart()
         try tests.testRecopyRefreshesTimeAndKeepsMembership()
         try tests.testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory()
         try tests.testNamedClipsAndHistoryVisibility()
         try tests.testPreviewUsesCompletePayload()
-        print("Passed 5 clipboard smoke tests")
+        try await tests.testPointerDoubleClickEditsWithoutPasting()
+        print("Passed 6 clipboard smoke tests")
     }
 
     private func text(_ value: String) -> ClipboardPayload {
@@ -150,6 +151,50 @@ struct ClipboardStoreTests {
             return path
         }
         try equal(paths, ["/tmp/one two.txt", "/tmp/three.txt"])
+    }
+
+    func testPointerDoubleClickEditsWithoutPasting() async throws {
+        let store = ClipboardStore(directory: nil)
+        try expect(store.record(text("原始便签正文")))
+        let clip = try unwrap(store.clips.first)
+        let state = ShelfState(store: store)
+        var pasted: [UUID] = []
+        state.use = { id, paste in
+            if paste { pasted.append(id) }
+            return .pasted
+        }
+
+        let firstClick = state.pointerPressed(clip, clickCount: 1)
+        try expect(!firstClick)
+        state.pointerClicked(clip, doubleClick: firstClick, interval: 0.015)
+        try expect(pasted.isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+        try equal(pasted, [clip.id])
+
+        state.pointerClicked(clip, doubleClick: state.pointerPressed(clip, clickCount: 1), interval: 0.015)
+        let doubleClick = state.pointerPressed(clip, clickCount: 2)
+        try expect(doubleClick)
+        state.pointerClicked(clip, doubleClick: doubleClick)
+        try equal(state.route, .history)
+        try equal(state.renameID, clip.id)
+        try await Task.sleep(for: .milliseconds(100))
+        try equal(pasted, [clip.id])
+        state.renameDraft = "已命名"
+        state.saveName()
+        try equal(store.clips.first?.name, "已命名")
+        try equal(store.payload(for: clip.id), text("原始便签正文"))
+        try expect(state.renameID == nil)
+
+        state.rename(try unwrap(store.clips.first))
+        state.renameDraft = "未保存"
+        state.handleEscape()
+        try expect(state.renameID == nil)
+        try equal(store.clips.first?.name, "已命名")
+
+        state.pointerClicked(clip, doubleClick: false, interval: 0.015)
+        _ = state.pointerPressed(clip, clickCount: 2)
+        try await Task.sleep(for: .milliseconds(100))
+        try equal(pasted, [clip.id])
     }
 
     func testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory() throws {

@@ -24,6 +24,8 @@ private enum Palette {
     static let ink = Color(hex: 0x1F2023)
 
     static let marker = Color(hex: 0xF4D35E)
+    static let nameInk = Color(hex: 0x604519)
+    static let namePaper = Color(hex: 0xF5E4AB)
     static let seal = Color(hex: 0xB8322A)
     static let sealInk = Color(hex: 0xFBEEE8)
     static let key = Color(hex: 0xE9E9E6)
@@ -45,7 +47,7 @@ private let trayCoordinates = "ClipShelfTray"
 
 private enum ShelfRegion: Hashable {
     case groupBar, cardBar
-    case group(UUID), card(UUID)
+    case group(UUID), card(UUID), menu(UUID)
 }
 
 private struct ShelfFrames: PreferenceKey {
@@ -76,14 +78,14 @@ struct ShelfView: View {
                 case .history: history
                 case .settings: settings
                 case .group: groupEditor
-                case .rename: renameEditor
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .foregroundStyle(Palette.chrome)
         .background {
-            ShelfDragGesture(clipAt: clip(at:), moved: { clip, point in
+            ShelfDragGesture(clipAt: clip(at:), pressed: state.pointerPressed(_:clickCount:),
+                             clicked: { state.pointerClicked($0, doubleClick: $1) }, moved: { clip, point in
                 state.previewID = nil
                 drag = (clip, point)
             }, ended: finishDrag(_:at:), reset: { if drag != nil { drag = nil } })
@@ -122,13 +124,16 @@ struct ShelfView: View {
         .onChange(of: state.visible.map(\.id)) { ids in
             state.ensureSelection()
             if let previewID = state.previewID, !ids.contains(previewID) { state.previewID = nil }
+            if let renameID = state.renameID, !ids.contains(renameID) { state.cancelName() }
         }
         .onChange(of: state.route) { route in
             state.previewID = nil
+            state.cancelName()
+            state.cancelPointerPaste()
             drag = nil
             searchFocused = false
             nameFocused = false
-            if route == .group || route == .rename {
+            if route == .group {
                 // The field is inserted in this same update; focus it on the next pass.
                 DispatchQueue.main.async { nameFocused = true }
             }
@@ -214,7 +219,6 @@ struct ShelfView: View {
         switch state.route {
         case .settings: "设置"
         case .group: state.editingGroup ? "编辑分组" : "新建分组"
-        case .rename: "命名剪贴记录"
         case .history: ""
         }
     }
@@ -274,7 +278,10 @@ struct ShelfView: View {
                                              thumbnail: clip.kind == .image ? store.thumbnail(for: clip.id) : nil,
                                              store: store,
                                              previewID: $state.previewID,
-                                             dragging: drag != nil,
+                                             editingName: state.renameID == clip.id,
+                                             renameDraft: $state.renameDraft,
+                                             previewSuppressed: drag != nil || state.renameID != nil,
+                                             saveName: state.saveName,
                                              paste: { if drag == nil { state.perform(clip.id, paste: true) } },
                                              actions: clipActions(clip))
                                         .id(clip.id)
@@ -303,8 +310,11 @@ struct ShelfView: View {
     }
 
     private func clip(at point: CGPoint) -> Clip? {
-        guard state.route == .history, frames[.cardBar]?.contains(point) == true else { return nil }
-        return state.visible.first { frames[.card($0.id)]?.contains(point) == true }
+        guard state.route == .history, state.renameID == nil,
+              frames[.cardBar]?.contains(point) == true else { return nil }
+        return state.visible.first {
+            frames[.card($0.id)]?.contains(point) == true && frames[.menu($0.id)]?.contains(point) != true
+        }
     }
 
     private func dropGroup(at point: CGPoint) -> ClipGroup? {
@@ -358,14 +368,19 @@ struct ShelfView: View {
                 Label(notice, systemImage: "info.circle")
                     .foregroundStyle(Palette.marker)
                     .lineLimit(1)
-            } else {
+            } else if state.renameID == nil {
                 Text("\(count) 条记录").foregroundStyle(Palette.chromeMuted)
             }
             Spacer(minLength: 0)
-            KeyHint(keys: ["←", "→"], label: "选择")
-            KeyHint(keys: ["↵"], label: "粘贴")
-            KeyHint(keys: ["⇧", "↵"], label: "仅复制")
-            KeyHint(keys: ["esc"], label: "关闭")
+            if state.renameID != nil {
+                KeyHint(keys: ["↵"], label: "保存名称")
+                KeyHint(keys: ["esc"], label: "取消")
+            } else {
+                KeyHint(keys: ["←", "→"], label: "选择")
+                KeyHint(keys: ["↵"], label: "粘贴")
+                KeyHint(keys: ["⇧", "↵"], label: "仅复制")
+                KeyHint(keys: ["esc"], label: "关闭")
+            }
         }
         .font(.system(size: 11.5))
         .padding(.horizontal, 18)
@@ -584,30 +599,6 @@ struct ShelfView: View {
         .padding(.top, 4)
         .padding(.bottom, 18)
     }
-
-    private var renameEditor: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text("便签名称").font(.system(size: 13, weight: .semibold))
-            TextField("输入名称", text: $state.renameDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15, weight: .medium))
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(Palette.field, in: RoundedRectangle(cornerRadius: 8))
-                .focused($nameFocused)
-                .onSubmit { state.saveName() }
-            Text(state.notice ?? "留空可移除自定义名称。")
-                .font(.system(size: 12))
-                .foregroundStyle(state.notice == nil ? Palette.chromeMuted : Palette.marker)
-            HStack(spacing: 8) {
-                Button("取消") { state.showHistory() }.buttonStyle(GhostButtonStyle())
-                Button("保存名称") { state.saveName() }.buttonStyle(PaperButtonStyle())
-            }
-        }
-        .frame(maxWidth: 380)
-        .padding(.horizontal, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-    }
 }
 
 // MARK: - Slip
@@ -620,12 +611,16 @@ private struct SlipView<Actions: View>: View {
     let thumbnail: NSImage?
     let store: ClipboardStore
     @Binding var previewID: UUID?
-    let dragging: Bool
+    let editingName: Bool
+    @Binding var renameDraft: String
+    let previewSuppressed: Bool
+    let saveName: () -> Void
     let paste: () -> Void
     let actions: Actions
 
     @State private var hovering = false
     @State private var hoverTask: Task<Void, Never>?
+    @FocusState private var nameFocused: Bool
 
     static var width: CGFloat { 192 }
     static var ticketNotch: CGFloat { 62 }
@@ -647,7 +642,7 @@ private struct SlipView<Actions: View>: View {
         }
         .buttonStyle(SlipButtonStyle())
         .accessibilityLabel("\(clip.kind.title)：\(clip.name ?? clip.preview)")
-        .accessibilityHint("粘贴这条记录")
+        .accessibilityHint("单击粘贴，双击编辑便签名称")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .background(alignment: .topLeading) {
             // A sticky flag tucked behind the slip marks the one you have picked up.
@@ -675,9 +670,23 @@ private struct SlipView<Actions: View>: View {
             .padding(.bottom, 8)
             .opacity(showMenu ? 1 : 0)
             .allowsHitTesting(showMenu)
+            .background {
+                if showMenu {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ShelfFrames.self,
+                                               value: [.menu(clip.id): geometry.frame(in: .named(trayCoordinates))])
+                    }
+                }
+            }
         }
         .contextMenu { actions }
-        .rotationEffect(.degrees(selected ? -0.6 : 0), anchor: .bottom)
+        .overlay(alignment: .topLeading) {
+            if editingName {
+                nameField
+                    .padding(nameInsets)
+            }
+        }
+        .rotationEffect(.degrees(selected && !editingName ? -0.6 : 0), anchor: .bottom)
         .offset(y: selected ? -10 : (hovering ? -3 : 0))
         .animation(.spring(response: 0.34, dampingFraction: 0.7), value: selected)
         .animation(.easeOut(duration: 0.14), value: hovering)
@@ -687,7 +696,7 @@ private struct SlipView<Actions: View>: View {
                                        value: [.card(clip.id): geometry.frame(in: .named(trayCoordinates))])
             }
         }
-        .onChange(of: dragging) { if $0 { hoverTask?.cancel() } }
+        .onChange(of: previewSuppressed) { if $0 { hoverTask?.cancel() } }
         .onHover { inside in
             hovering = inside
             if inside { schedulePreview(show: true) }
@@ -708,7 +717,7 @@ private struct SlipView<Actions: View>: View {
         hoverTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(show ? 550 : 380))
             guard !Task.isCancelled else { return }
-            if show && hovering && !dragging { previewID = clip.id }
+            if show && hovering && !previewSuppressed { previewID = clip.id }
             if !show && previewID == clip.id { previewID = nil }
         }
     }
@@ -773,11 +782,15 @@ private struct SlipView<Actions: View>: View {
 
         case .link:
             VStack(alignment: .leading, spacing: 0) {
-                Text(clip.name ?? displayHost)
-                    .font(.system(size: 16, weight: .semibold))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .frame(height: 40, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: 0) {
+                    printedName
+                    Text(displayHost)
+                        .font(.system(size: hasNameSlot ? 11 : 16, weight: .semibold))
+                        .foregroundStyle(Palette.ink.opacity(hasNameSlot ? 0.72 : 1))
+                        .lineLimit(hasNameSlot ? 1 : 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: 40, alignment: .topLeading)
                 Spacer().frame(height: Self.ticketNotch - 14 - 40 + 10)
                 Text(clip.preview)
                     .font(.system(size: 11.5))
@@ -823,10 +836,13 @@ private struct SlipView<Actions: View>: View {
                         .padding(.top, 2)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(clip.name ?? clip.preview)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineSpacing(2)
-                        .lineLimit(3)
+                    VStack(alignment: .leading, spacing: 0) {
+                        printedName
+                        Text(clip.preview)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineSpacing(2)
+                            .lineLimit(3)
+                    }
                     if let ext = fileExtension {
                         Text(ext)
                             .font(.system(size: 9.5, weight: .bold))
@@ -848,7 +864,8 @@ private struct SlipView<Actions: View>: View {
 
         case .document:
             VStack(alignment: .leading, spacing: 0) {
-                Text(clip.name ?? clip.preview)
+                printedName.padding(.trailing, 12)
+                Text(clip.preview)
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(2)
                     .padding(.trailing, 20)
@@ -882,13 +899,60 @@ private struct SlipView<Actions: View>: View {
         }
     }
 
+    private var hasNameSlot: Bool { clip.name != nil || editingName }
+
+    private var nameInsets: EdgeInsets {
+        switch clip.kind {
+        case .image: EdgeInsets(top: 7, leading: 11, bottom: 0, trailing: 11)
+        case .files: EdgeInsets(top: Self.folderTab + 12, leading: 14, bottom: 0, trailing: 14)
+        case .document: EdgeInsets(top: 14, leading: 14, bottom: 0, trailing: 26)
+        case .text, .link: EdgeInsets(top: 14, leading: 14, bottom: 0, trailing: 14)
+        }
+    }
+
     @ViewBuilder
     private var printedName: some View {
-        if let name = clip.name {
-            Text(name)
-                .font(.system(size: 13.5, weight: .semibold))
-                .lineLimit(1)
-                .padding(.bottom, 6)
+        if editingName {
+            Color.clear.frame(height: 23).padding(.bottom, 5)
+        } else if let name = clip.name {
+            nameStrip {
+                Text(name).lineLimit(1)
+            }
+            .padding(.bottom, 5)
+        }
+    }
+
+    private var nameField: some View {
+        nameStrip {
+            TextField("便签名称", text: $renameDraft)
+                .textFieldStyle(.plain)
+                .focused($nameFocused)
+                .tint(Palette.nameInk)
+                .environment(\.colorScheme, .light)
+                .accessibilityLabel("便签名称")
+                .onSubmit(saveName)
+                .onAppear { DispatchQueue.main.async { nameFocused = true } }
+        }
+    }
+
+    private func nameStrip<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "tag").font(.system(size: 9.5, weight: .semibold))
+                .accessibilityHidden(true)
+            label()
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(Palette.nameInk)
+        .padding(.horizontal, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 23)
+        .background(Palette.namePaper, in: RoundedRectangle(cornerRadius: 4))
+        .overlay {
+            if editingName {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Palette.nameInk.opacity(0.47))
+                    .allowsHitTesting(false)
+            }
         }
     }
 

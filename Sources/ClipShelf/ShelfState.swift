@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class ShelfState: ObservableObject {
-    enum Route: Equatable { case history, settings, group, rename }
+    enum Route: Equatable { case history, settings, group }
     enum UseResult {
         case pasted, copied, needsPermission, unavailable
     }
@@ -22,6 +22,8 @@ final class ShelfState: ObservableObject {
     @Published var canAutoPaste = false
     @Published var captureBlocked = false
     @Published var shortcutAvailable = true
+    private var pendingPaste: Task<Void, Never>?
+    private var pendingPasteID: UUID?
 
     var close: () -> Void = {}
     var use: (UUID, Bool) -> UseResult = { _, _ in .unavailable }
@@ -46,6 +48,8 @@ final class ShelfState: ObservableObject {
     }
 
     func selectGroup(_ id: UUID?) {
+        cancelPointerPaste()
+        cancelName()
         previewID = nil
         groupID = id
         selectedID = visible.first?.id
@@ -66,7 +70,8 @@ final class ShelfState: ObservableObject {
     }
 
     func perform(_ id: UUID? = nil, paste: Bool) {
-        guard let id = id ?? selectedID else { return }
+        cancelPointerPaste()
+        guard renameID == nil, let id = id ?? selectedID else { return }
         previewID = nil
         selectedID = id
         switch use(id, paste) {
@@ -84,23 +89,64 @@ final class ShelfState: ObservableObject {
         notice = included ? "已归入「\(group.name)」" : "已移出「\(group.name)」"
     }
 
-    func rename(_ clip: Clip) {
+    func pointerPressed(_ clip: Clip?, clickCount: Int) -> Bool {
+        let isDoubleClick = clickCount > 1 && clip != nil && clip?.id == pendingPasteID
+        cancelPointerPaste()
+        return isDoubleClick
+    }
+
+    func pointerClicked(_ clip: Clip, doubleClick: Bool, interval: TimeInterval = NSEvent.doubleClickInterval) {
+        cancelPointerPaste()
+        if doubleClick {
+            rename(clip)
+            return
+        }
         previewID = nil
+        pendingPasteID = clip.id
+        pendingPaste = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(interval))
+            guard !Task.isCancelled, let self else { return }
+            self.cancelPointerPaste()
+            guard self.route == .history, self.visible.contains(where: { $0.id == clip.id }) else { return }
+            self.perform(clip.id, paste: true)
+        }
+    }
+
+    func cancelPointerPaste() {
+        pendingPaste?.cancel()
+        pendingPaste = nil
+        pendingPasteID = nil
+    }
+
+    func rename(_ clip: Clip) {
+        cancelPointerPaste()
+        previewID = nil
+        selectedID = clip.id
         renameID = clip.id
         renameDraft = clip.name ?? ""
         notice = nil
-        route = .rename
     }
 
     func saveName() {
-        guard let id = renameID, store.renameClip(id, name: renameDraft) else {
+        guard let id = renameID else { return }
+        guard store.renameClip(id, name: renameDraft) else {
             notice = store.storageError ?? "名称最多 80 个字符。"
             return
         }
-        showHistory()
+        cancelName()
+        notice = nil
+        ensureSelection()
+    }
+
+    func cancelName() {
+        guard renameID != nil else { return }
+        renameID = nil
+        renameDraft = ""
+        notice = nil
     }
 
     func edit(_ group: ClipGroup? = nil) {
+        cancelName()
         draft = group ?? ClipGroup(name: "", icon: "star.fill")
         editingGroup = group != nil
         notice = nil
@@ -117,7 +163,9 @@ final class ShelfState: ObservableObject {
     }
 
     func handleEscape() {
-        if previewID != nil { previewID = nil }
+        cancelPointerPaste()
+        if renameID != nil { cancelName() }
+        else if previewID != nil { previewID = nil }
         else if route != .history { showHistory() }
         else { close() }
     }
