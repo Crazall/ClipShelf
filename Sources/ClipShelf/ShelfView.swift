@@ -47,7 +47,7 @@ private let trayCoordinates = "ClipShelfTray"
 
 private enum ShelfRegion: Hashable {
     case groupBar, cardBar
-    case group(UUID), card(UUID), menu(UUID)
+    case group(UUID), card(UUID), menu(UUID), nameField(UUID)
 }
 
 private struct ShelfFrames: PreferenceKey {
@@ -84,8 +84,9 @@ struct ShelfView: View {
         }
         .foregroundStyle(Palette.chrome)
         .background {
-            ShelfDragGesture(clipAt: clip(at:), pressed: state.pointerPressed(_:clickCount:),
-                             clicked: { state.pointerClicked($0, doubleClick: $1) }, moved: { clip, point in
+            ShelfDragGesture(clipAt: clip(at:), insideNameField: isInsideNameField(_:),
+                             pressed: state.pointerPressed(_:clickCount:),
+                             clicked: { state.pointerClicked($0, click: $1) }, moved: { clip, point in
                 state.previewID = nil
                 drag = (clip, point)
             }, ended: finishDrag(_:at:), reset: { if drag != nil { drag = nil } })
@@ -310,11 +311,15 @@ struct ShelfView: View {
     }
 
     private func clip(at point: CGPoint) -> Clip? {
-        guard state.route == .history, state.renameID == nil,
-              frames[.cardBar]?.contains(point) == true else { return nil }
+        guard state.route == .history, frames[.cardBar]?.contains(point) == true else { return nil }
         return state.visible.first {
             frames[.card($0.id)]?.contains(point) == true && frames[.menu($0.id)]?.contains(point) != true
         }
+    }
+
+    private func isInsideNameField(_ point: CGPoint) -> Bool {
+        guard let id = state.renameID, frames[.cardBar]?.contains(point) == true else { return false }
+        return frames[.nameField(id)]?.contains(point) == true
     }
 
     private func dropGroup(at point: CGPoint) -> ClipGroup? {
@@ -683,6 +688,12 @@ private struct SlipView<Actions: View>: View {
         .overlay(alignment: .topLeading) {
             if editingName {
                 nameField
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: ShelfFrames.self,
+                                                   value: [.nameField(clip.id): geometry.frame(in: .named(trayCoordinates))])
+                        }
+                    }
                     .padding(nameInsets)
             }
         }

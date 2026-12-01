@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 final class ShelfState: ObservableObject {
     enum Route: Equatable { case history, settings, group }
+    enum CardClick: Equatable { case single, double, dismissName }
     enum UseResult {
         case pasted, copied, needsPermission, unavailable
     }
@@ -23,7 +24,7 @@ final class ShelfState: ObservableObject {
     @Published var captureBlocked = false
     @Published var shortcutAvailable = true
     private var pendingPaste: Task<Void, Never>?
-    private var pendingPasteID: UUID?
+    private var lastClickedCard: UUID?
 
     var close: () -> Void = {}
     var use: (UUID, Bool) -> UseResult = { _, _ in .unavailable }
@@ -89,20 +90,31 @@ final class ShelfState: ObservableObject {
         notice = included ? "已归入「\(group.name)」" : "已移出「\(group.name)」"
     }
 
-    func pointerPressed(_ clip: Clip?, clickCount: Int) -> Bool {
-        let isDoubleClick = clickCount > 1 && clip != nil && clip?.id == pendingPasteID
+    func pointerPressed(_ clip: Clip?, clickCount: Int) -> CardClick {
+        let isDoubleClick = clickCount > 1 && clip != nil && clip?.id == lastClickedCard
         cancelPointerPaste()
-        return isDoubleClick
+        if renameID != nil {
+            cancelName()
+            return .dismissName
+        }
+        return isDoubleClick ? .double : .single
     }
 
-    func pointerClicked(_ clip: Clip, doubleClick: Bool, interval: TimeInterval = NSEvent.doubleClickInterval) {
+    func pointerClicked(_ clip: Clip, click: CardClick, interval: TimeInterval = NSEvent.doubleClickInterval) {
         cancelPointerPaste()
-        if doubleClick {
+        switch click {
+        case .double:
             rename(clip)
             return
+        case .dismissName:
+            // The next press can still complete a double-click on this card.
+            lastClickedCard = clip.id
+            return
+        case .single:
+            break
         }
         previewID = nil
-        pendingPasteID = clip.id
+        lastClickedCard = clip.id
         pendingPaste = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled, let self else { return }
@@ -115,7 +127,7 @@ final class ShelfState: ObservableObject {
     func cancelPointerPaste() {
         pendingPaste?.cancel()
         pendingPaste = nil
-        pendingPasteID = nil
+        lastClickedCard = nil
     }
 
     func rename(_ clip: Clip) {

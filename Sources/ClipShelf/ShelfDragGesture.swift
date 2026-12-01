@@ -4,8 +4,9 @@ import SwiftUI
 /// Routes card presses within the nonactivating panel, including double-clicks and drags.
 struct ShelfDragGesture: NSViewRepresentable {
     let clipAt: (CGPoint) -> Clip?
-    let pressed: (Clip?, Int) -> Bool
-    let clicked: (Clip, Bool) -> Void
+    let insideNameField: (CGPoint) -> Bool
+    let pressed: (Clip?, Int) -> ShelfState.CardClick
+    let clicked: (Clip, ShelfState.CardClick) -> Void
     let moved: (Clip, CGPoint) -> Void
     let ended: (Clip, CGPoint) -> Void
     let reset: () -> Void
@@ -14,6 +15,7 @@ struct ShelfDragGesture: NSViewRepresentable {
 
     func updateNSView(_ view: DragView, context: Context) {
         view.clipAt = clipAt
+        view.insideNameField = insideNameField
         view.pressed = pressed
         view.clicked = clicked
         view.moved = moved
@@ -23,13 +25,14 @@ struct ShelfDragGesture: NSViewRepresentable {
 
     final class DragView: NSView {
         var clipAt: (CGPoint) -> Clip? = { _ in nil }
-        var pressed: (Clip?, Int) -> Bool = { _, _ in false }
-        var clicked: (Clip, Bool) -> Void = { _, _ in }
+        var insideNameField: (CGPoint) -> Bool = { _ in false }
+        var pressed: (Clip?, Int) -> ShelfState.CardClick = { _, _ in .single }
+        var clicked: (Clip, ShelfState.CardClick) -> Void = { _, _ in }
         var moved: (Clip, CGPoint) -> Void = { _, _ in }
         var ended: (Clip, CGPoint) -> Void = { _, _ in }
         var reset: () -> Void = {}
         private var monitor: Any?
-        private var press: (clip: Clip, point: CGPoint, doubleClick: Bool)?
+        private var press: (clip: Clip, point: CGPoint, click: ShelfState.CardClick)?
         private var dragging = false
 
         override func viewDidMoveToWindow() {
@@ -53,14 +56,16 @@ struct ShelfDragGesture: NSViewRepresentable {
 
             switch event.type {
             case .rightMouseDown:
-                _ = pressed(nil, event.clickCount)
+                if !insideNameField(point) { _ = pressed(nil, event.clickCount) }
                 return false
             case .leftMouseDown:
                 reset()
-                let clip = event.modifierFlags.contains(.control) ? nil : clipAt(point)
-                let doubleClick = pressed(clip, event.clickCount)
-                press = clip.map { ($0, point, doubleClick) }
+                press = nil
                 dragging = false
+                guard !insideNameField(point) else { return false }
+                let clip = event.modifierFlags.contains(.control) ? nil : clipAt(point)
+                let click = pressed(clip, event.clickCount)
+                press = clip.map { ($0, point, click) }
                 return press != nil
             case .leftMouseDragged:
                 guard let press else { return false }
@@ -78,7 +83,7 @@ struct ShelfDragGesture: NSViewRepresentable {
                 if dragging {
                     ended(press.clip, point)
                 } else if clipAt(point)?.id == press.clip.id {
-                    clicked(press.clip, press.doubleClick)
+                    clicked(press.clip, press.click)
                 }
                 return true
             default:

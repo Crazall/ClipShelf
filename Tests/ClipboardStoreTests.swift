@@ -28,7 +28,8 @@ struct ClipboardStoreTests {
         try tests.testNamedClipsAndHistoryVisibility()
         try tests.testPreviewUsesCompletePayload()
         try await tests.testPointerDoubleClickEditsWithoutPasting()
-        print("Passed 6 clipboard smoke tests")
+        try await tests.testPointerDismissesAndSwitchesNameEditing()
+        print("Passed 7 clipboard smoke tests")
     }
 
     private func text(_ value: String) -> ClipboardPayload {
@@ -165,16 +166,16 @@ struct ClipboardStoreTests {
         }
 
         let firstClick = state.pointerPressed(clip, clickCount: 1)
-        try expect(!firstClick)
-        state.pointerClicked(clip, doubleClick: firstClick, interval: 0.015)
+        try equal(firstClick, .single)
+        state.pointerClicked(clip, click: firstClick, interval: 0.015)
         try expect(pasted.isEmpty)
         try await Task.sleep(for: .milliseconds(100))
         try equal(pasted, [clip.id])
 
-        state.pointerClicked(clip, doubleClick: state.pointerPressed(clip, clickCount: 1), interval: 0.015)
+        state.pointerClicked(clip, click: state.pointerPressed(clip, clickCount: 1), interval: 0.015)
         let doubleClick = state.pointerPressed(clip, clickCount: 2)
-        try expect(doubleClick)
-        state.pointerClicked(clip, doubleClick: doubleClick)
+        try equal(doubleClick, .double)
+        state.pointerClicked(clip, click: doubleClick)
         try equal(state.route, .history)
         try equal(state.renameID, clip.id)
         try await Task.sleep(for: .milliseconds(100))
@@ -191,10 +192,52 @@ struct ClipboardStoreTests {
         try expect(state.renameID == nil)
         try equal(store.clips.first?.name, "已命名")
 
-        state.pointerClicked(clip, doubleClick: false, interval: 0.015)
+        state.pointerClicked(clip, click: .single, interval: 0.015)
         _ = state.pointerPressed(clip, clickCount: 2)
         try await Task.sleep(for: .milliseconds(100))
         try equal(pasted, [clip.id])
+    }
+
+    func testPointerDismissesAndSwitchesNameEditing() async throws {
+        let store = ClipboardStore(directory: nil)
+        try expect(store.record(text("第一张")))
+        let first = try unwrap(store.clips.first)
+        try expect(store.record(text("第二张")))
+        let second = try unwrap(store.clips.first)
+        try expect(store.renameClip(first.id, name: "已保存的名称"))
+        try expect(store.renameClip(second.id, name: "第二个名称"))
+        let state = ShelfState(store: store)
+        var pasted = false
+        state.use = { _, paste in
+            pasted = paste
+            return .pasted
+        }
+
+        state.rename(first)
+        state.renameDraft = "未保存"
+        try equal(state.pointerPressed(nil, clickCount: 1), .dismissName)
+        try expect(state.renameID == nil)
+
+        state.rename(first)
+        state.renameDraft = "仍未保存"
+        let dismissOnCard = state.pointerPressed(second, clickCount: 1)
+        try equal(dismissOnCard, .dismissName)
+        state.pointerClicked(second, click: dismissOnCard, interval: 0.015)
+        try expect(state.renameID == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try expect(!pasted)
+
+        state.rename(first)
+        state.renameDraft = "第三次未保存"
+        state.pointerClicked(second, click: state.pointerPressed(second, clickCount: 1), interval: 0.015)
+        let switchCard = state.pointerPressed(second, clickCount: 2)
+        try equal(switchCard, .double)
+        state.pointerClicked(try unwrap(store.clips.first), click: switchCard)
+        try equal(state.renameID, second.id)
+        try equal(state.renameDraft, "第二个名称")
+        try equal(store.clips.first(where: { $0.id == first.id })?.name, "已保存的名称")
+        try await Task.sleep(for: .milliseconds(100))
+        try expect(!pasted)
     }
 
     func testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory() throws {
