@@ -299,8 +299,14 @@ struct ShelfView: View {
                             }
                         }
                         .onChange(of: state.selectedID) { id in
-                            guard let id else { return }
+                            // A card selected by the pointer is already in view. Keep it under
+                            // the pointer while waiting to see whether a second click follows.
+                            guard let id, id != state.lastClickedCard, state.renameID == nil else { return }
                             withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(id) }
+                        }
+                        .onChange(of: state.renameID) { id in
+                            guard let id else { return }
+                            proxy.scrollTo(id)
                         }
                     }
                 }
@@ -699,7 +705,7 @@ private struct SlipView<Actions: View>: View {
         }
         .rotationEffect(.degrees(selected && !editingName ? -0.6 : 0), anchor: .bottom)
         .offset(y: selected ? -10 : (hovering ? -3 : 0))
-        .animation(.spring(response: 0.34, dampingFraction: 0.7), value: selected)
+        .animation(.easeOut(duration: 0.14), value: selected)
         .animation(.easeOut(duration: 0.14), value: hovering)
         .background {
             GeometryReader { geometry in

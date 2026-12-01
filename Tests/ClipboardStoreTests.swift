@@ -29,7 +29,8 @@ struct ClipboardStoreTests {
         try tests.testPreviewUsesCompletePayload()
         try await tests.testPointerDoubleClickEditsWithoutPasting()
         try await tests.testPointerDismissesAndSwitchesNameEditing()
-        print("Passed 7 clipboard smoke tests")
+        try await tests.testPointerSelectionUpdatesBeforePaste()
+        print("Passed 8 clipboard smoke tests")
     }
 
     private func text(_ value: String) -> ClipboardPayload {
@@ -238,6 +239,34 @@ struct ClipboardStoreTests {
         try equal(store.clips.first(where: { $0.id == first.id })?.name, "已保存的名称")
         try await Task.sleep(for: .milliseconds(100))
         try expect(!pasted)
+    }
+
+    func testPointerSelectionUpdatesBeforePaste() async throws {
+        let store = ClipboardStore(directory: nil)
+        try expect(store.record(text("第一张")))
+        let first = try unwrap(store.clips.first)
+        try expect(store.record(text("第二张")))
+        let second = try unwrap(store.clips.first)
+        let state = ShelfState(store: store)
+        var pasted: [UUID] = []
+        state.use = { id, paste in
+            if paste { pasted.append(id) }
+            return .pasted
+        }
+
+        state.pointerClicked(first, click: state.pointerPressed(first, clickCount: 1), interval: 0.015)
+        try equal(state.selectedID, first.id)
+        state.pointerClicked(second, click: state.pointerPressed(second, clickCount: 1), interval: 0.015)
+        try equal(state.selectedID, second.id)
+        try expect(pasted.isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+        try equal(pasted, [second.id])
+
+        state.pointerClicked(second, click: state.pointerPressed(second, clickCount: 1), interval: 0.015)
+        state.moveSelection(1)
+        try equal(state.selectedID, first.id)
+        try await Task.sleep(for: .milliseconds(100))
+        try equal(pasted, [second.id])
     }
 
     func testClipboardRestorePreservesFormatsAndItemsWithoutNewHistory() throws {

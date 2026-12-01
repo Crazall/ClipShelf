@@ -24,7 +24,7 @@ final class ShelfState: ObservableObject {
     @Published var captureBlocked = false
     @Published var shortcutAvailable = true
     private var pendingPaste: Task<Void, Never>?
-    private var lastClickedCard: UUID?
+    private(set) var lastClickedCard: UUID?
 
     var close: () -> Void = {}
     var use: (UUID, Bool) -> UseResult = { _, _ in .unavailable }
@@ -64,6 +64,7 @@ final class ShelfState: ObservableObject {
     }
 
     func moveSelection(_ offset: Int) {
+        cancelPointerPaste()
         let clips = visible
         guard !clips.isEmpty else { return }
         let current = clips.firstIndex { $0.id == selectedID } ?? 0
@@ -115,6 +116,7 @@ final class ShelfState: ObservableObject {
         }
         previewID = nil
         lastClickedCard = clip.id
+        selectedID = clip.id
         pendingPaste = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled, let self else { return }
